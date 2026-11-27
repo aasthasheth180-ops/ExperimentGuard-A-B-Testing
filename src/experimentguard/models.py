@@ -1,7 +1,16 @@
 from datetime import datetime, timezone
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
-from sqlalchemy import ForeignKey, UniqueConstraint,Text,Index,DateTime, String, Integer
+from sqlalchemy import (
+    ForeignKey,
+    UniqueConstraint,
+    Text,
+    Index,
+    DateTime,
+    String,
+    Integer,
+    CheckConstraint,
+)
 from .database import Base
 
 class ExperimentRecord(Base):
@@ -50,6 +59,21 @@ class ExperimentRecord(Base):
     )
 
 
+    workspace_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("workspaces.id"),
+        nullable=True,
+        index=True,
+    )
+
+    created_by_user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("platform_users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+
+
 class AssignmentRecord(Base):
     __tablename__ = "assignments"
 
@@ -87,6 +111,9 @@ class AssignmentRecord(Base):
             name="uq_assignment_experiment_user",
         ),
     )
+
+
+  
 
 
 
@@ -167,4 +194,67 @@ class UserRecord(Base):
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
+    )
+
+
+class WorkspaceRecord(Base):
+    __tablename__ = "workspaces"
+
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True,
+        autoincrement=True,
+    )
+
+    name: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+
+class WorkspaceMembershipRecord(Base):
+    __tablename__ = "workspace_memberships"
+
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True,
+        autoincrement=True,
+    )
+
+    workspace_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    user_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("platform_users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    role: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="owner",
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "user_id",
+            name="uq_workspace_membership_user",
+        ),
+        CheckConstraint(
+            "role IN ('owner', 'admin', 'member', 'viewer')",
+            name="ck_workspace_membership_role",
+        ),
     )

@@ -5,8 +5,12 @@ import jwt
 from sqlalchemy import select
 
 from src.experimentguard.auth import verify_password
-from src.experimentguard.models import UserRecord
-
+from src.experimentguard.models import (
+    UserRecord,
+    WorkspaceRecord,
+    WorkspaceMembershipRecord,
+)
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 def test_register_creates_user_in_database(auth_client, db_session):
     # Generate a unique email to avoid collisions between test runs.
@@ -43,6 +47,30 @@ def test_register_creates_user_in_database(auth_client, db_session):
 
     # The stored hash must verify against the original password.
     assert verify_password(password, saved_user.password_hash)
+
+    # Verify that registration created exactly one membership.
+    memberships = db_session.scalars(
+        select(WorkspaceMembershipRecord).where(
+            WorkspaceMembershipRecord.user_id == saved_user.id
+        )
+    ).all()
+
+    assert len(memberships) == 1
+
+    membership = memberships[0]
+
+    # A new user must own their personal workspace.
+    assert membership.role == "owner"
+
+    # Verify that the workspace actually exists.
+    workspace = db_session.get(
+        WorkspaceRecord,
+        membership.workspace_id,
+    )
+
+    assert workspace is not None
+    assert workspace.name == "Personal Workspace"
+
 
 
 
@@ -511,3 +539,55 @@ def test_password_change_updates_login_credentials(auth_client):
     )
     assert new_login.status_code == 200
     assert "access_token" in new_login.json()
+
+
+def test_registration_rolls_back_if_workspace_creation_fails(
+    auth_client,
+    db_session,
+    monkeypatch,
+):
+    from sqlalchemy.exc import SQLAlchemyError
+    from src.experimentguard import auth_routes
+
+    email = f"rollback_{uuid4().hex}@example.com"
+
+    # Keep the original SQLAlchemy flush method.
+    original_flush = db_session.flush
+
+    def failing_flush(*args, **kwargs):
+        # Simulate a database failure when inserting
+        # the new personal workspace.
+        if any(
+            isinstance(obj, WorkspaceRecord)
+            for obj in db_session.new
+        ):
+            raise SQLAlchemyError(
+                "Simulated workspace creation failure"
+            )
+
+        return original_flush(*args, **kwargs)
+
+    monkeypatch.setattr(db_session, "flush", failing_flush)
+
+    # The endpoint currently handles IntegrityError.
+    # A generic SQLAlchemyError may propagate as a server error.
+    try:
+        auth_client.post(
+            "/auth/register",
+            json={
+                "email": email,
+                "password": "SecureTestPassword123!",
+            },
+        )
+    except SQLAlchemyError:
+        pass
+
+    # Remove the simulated failure before querying.
+    monkeypatch.setattr(db_session, "flush", original_flush)
+
+    # The account must not remain after a failed transaction.
+    saved_user = db_session.scalar(
+        select(UserRecord).where(UserRecord.email == email)
+    )
+
+    assert saved_user is None

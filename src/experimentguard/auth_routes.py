@@ -14,7 +14,11 @@ from .auth import (
     hash_password,
     verify_password,
 )
-from .models import UserRecord
+from .models import (
+    UserRecord,
+    WorkspaceRecord,
+    WorkspaceMembershipRecord,
+)
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -63,14 +67,42 @@ def register(
         password_hash=hash_password(request.password),
     )
 
+    
     db.add(user)
 
     try:
+        # Flush INSERT so PostgreSQL generates the user's ID.
+        # The transaction is not committed yet.
+        db.flush()
+
+        # Create a personal workspace for this user.
+        workspace = WorkspaceRecord(
+            name="Personal Workspace",
+        )
+
+        db.add(workspace)
+        db.flush()
+
+        # Connect the user to the workspace as its owner.
+        membership = WorkspaceMembershipRecord(
+            workspace_id=workspace.id,
+            user_id=user.id,
+            role="owner",
+        )
+
+        db.add(membership)
+
+        # All three records are committed together.
         db.commit()
         db.refresh(user)
+
     except IntegrityError:
         db.rollback()
-        raise HTTPException(409, "Account already exists.") from None
+        raise HTTPException(
+            status_code=409,
+            detail="Account could not be created.",
+        ) from None
+
 
     return {"id": user.id, "email": user.email}
 
